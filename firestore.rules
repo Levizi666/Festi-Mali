@@ -1,0 +1,294 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isEspaceOwner(espaceId) {
+      return isAuthenticated() &&
+             exists(/databases/$(database)/documents/espaces/$(espaceId)) &&
+             get(/databases/$(database)/documents/espaces/$(espaceId)).data.ownerId == request.auth.uid;
+    }
+
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function validString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isValidDateISO(val) {
+      return val is string && val.matches("^\\d{4}-\\d{2}-\\d{2}$");
+    }
+
+    function isValidCoords(lat, lng) {
+      return lat is number && lat >= -90 && lat <= 90 &&
+             lng is number && lng >= -180 && lng <= 180;
+    }
+
+    function isValidPhotosList(photos) {
+      return photos is list &&
+             photos.size() <= 4 &&
+             (photos.size() < 1 || (photos[0] is string && photos[0].size() <= 200000)) &&
+             (photos.size() < 2 || (photos[1] is string && photos[1].size() <= 200000)) &&
+             (photos.size() < 3 || (photos[2] is string && photos[2].size() <= 200000)) &&
+             (photos.size() < 4 || (photos[3] is string && photos[3].size() <= 200000));
+    }
+
+    function isValidEspace(data) {
+      let allowedFields = [
+        'ownerId', 'nom', 'categorie', 'quartier', 'description', 'telephone',
+        'capacite', 'tarifStandard', 'cautionStandard', 'lat', 'lng', 'photos',
+        'actif', 'createdAt', 'updatedAt'
+      ];
+
+      return hasOnlyAllowedFields(allowedFields) &&
+             hasRequiredFields(allowedFields) &&
+             data.ownerId is string &&
+             data.ownerId == request.auth.uid &&
+             validString(data.nom, 2, 100) &&
+             data.categorie in ['salle_fete', 'maquis', 'appartement', 'les_deux'] &&
+             validString(data.quartier, 2, 150) &&
+             validString(data.description, 0, 1000) &&
+             validString(data.telephone, 6, 30) &&
+             data.capacite is int &&
+             data.capacite >= 1 &&
+             data.capacite <= 50000 &&
+             data.tarifStandard is int &&
+             data.tarifStandard >= 0 &&
+             data.tarifStandard <= 500000000 &&
+             data.cautionStandard is int &&
+             data.cautionStandard >= 0 &&
+             data.cautionStandard <= 500000000 &&
+             isValidCoords(data.lat, data.lng) &&
+             isValidPhotosList(data.photos) &&
+             data.actif is bool &&
+             data.createdAt is timestamp &&
+             data.updatedAt is timestamp &&
+             data.updatedAt == request.time;
+    }
+
+    function isValidCreneau(data, espaceId, slotKey) {
+      let allowedFields = ['ownerId', 'espaceId', 'reservationId', 'dateISO', 'creneau', 'createdAt'];
+      return hasOnlyAllowedFields(allowedFields) &&
+             hasRequiredFields(allowedFields) &&
+             data.ownerId is string &&
+             data.ownerId == request.auth.uid &&
+             data.espaceId == espaceId &&
+             validString(data.reservationId, 1, 100) &&
+             isValidDateISO(data.dateISO) &&
+             data.creneau in ['matin', 'soir', 'journee'] &&
+             slotKey == (data.dateISO + '_' + data.creneau) &&
+             data.createdAt is timestamp;
+    }
+
+    function isSlotFreeAfterWrite(espaceId, data) {
+      return (
+        (data.creneau == 'matin' &&
+         !existsAfter(/databases/$(database)/documents/espaces/$(espaceId)/creneaux/$(data.dateISO + '_journee'))) ||
+        (data.creneau == 'soir' &&
+         !existsAfter(/databases/$(database)/documents/espaces/$(espaceId)/creneaux/$(data.dateISO + '_journee'))) ||
+        (data.creneau == 'journee' &&
+         !existsAfter(/databases/$(database)/documents/espaces/$(espaceId)/creneaux/$(data.dateISO + '_matin')) &&
+         !existsAfter(/databases/$(database)/documents/espaces/$(espaceId)/creneaux/$(data.dateISO + '_soir')))
+      );
+    }
+
+    function isValidDemande(data, espaceId) {
+      let allowedFields = [
+        'ownerId', 'espaceId', 'dateISO', 'creneau', 'typeEvenement', 'clientNom',
+        'clientTelephone', 'clientQuartier', 'clientLat', 'clientLng', 'notes',
+        'statut', 'createdAt', 'updatedAt'
+      ];
+      return hasOnlyAllowedFields(allowedFields) &&
+             hasRequiredFields(allowedFields) &&
+             exists(/databases/$(database)/documents/espaces/$(espaceId)) &&
+             data.ownerId == get(/databases/$(database)/documents/espaces/$(espaceId)).data.ownerId &&
+             data.espaceId == espaceId &&
+             isValidDateISO(data.dateISO) &&
+             data.creneau in ['matin', 'soir', 'journee'] &&
+             validString(data.typeEvenement, 2, 80) &&
+             validString(data.clientNom, 2, 100) &&
+             validString(data.clientTelephone, 6, 30) &&
+             validString(data.clientQuartier, 0, 150) &&
+             isValidCoords(data.clientLat, data.clientLng) &&
+             validString(data.notes, 0, 500) &&
+             data.statut in ['en_attente', 'acceptee', 'refusee'] &&
+             data.createdAt is timestamp &&
+             data.updatedAt is timestamp &&
+             data.updatedAt == request.time;
+    }
+
+    function isValidClient(data) {
+      let allowedFields = ['ownerId', 'nom', 'telephone', 'quartier', 'lat', 'lng', 'note', 'createdAt', 'updatedAt'];
+      return hasOnlyAllowedFields(allowedFields) &&
+             hasRequiredFields(allowedFields) &&
+             data.ownerId is string &&
+             data.ownerId == request.auth.uid &&
+             validString(data.nom, 2, 100) &&
+             validString(data.telephone, 6, 30) &&
+             validString(data.quartier, 0, 150) &&
+             isValidCoords(data.lat, data.lng) &&
+             validString(data.note, 0, 300) &&
+             data.createdAt is timestamp &&
+             data.updatedAt is timestamp &&
+             data.updatedAt == request.time;
+    }
+
+    function isValidReservation(data, espaceId) {
+      let allowedFields = [
+        'ownerId', 'espaceId', 'dateISO', 'creneau', 'statut', 'optionExpireLe',
+        'typeEvenement', 'clientId', 'clientNom', 'clientTelephone', 'clientQuartier',
+        'clientLat', 'clientLng', 'prixConvenu', 'caution', 'notes', 'createdAt', 'updatedAt'
+      ];
+      return hasOnlyAllowedFields(allowedFields) &&
+             hasRequiredFields(allowedFields) &&
+             data.ownerId is string &&
+             data.ownerId == request.auth.uid &&
+             data.espaceId == espaceId &&
+             isValidDateISO(data.dateISO) &&
+             data.creneau in ['matin', 'soir', 'journee'] &&
+             data.statut in ['option', 'confirme', 'annulee'] &&
+             (data.optionExpireLe == '' || isValidDateISO(data.optionExpireLe)) &&
+             validString(data.typeEvenement, 2, 80) &&
+             validString(data.clientId, 1, 100) &&
+             validString(data.clientNom, 2, 100) &&
+             validString(data.clientTelephone, 6, 30) &&
+             validString(data.clientQuartier, 0, 150) &&
+             isValidCoords(data.clientLat, data.clientLng) &&
+             data.prixConvenu is int &&
+             data.prixConvenu >= 0 &&
+             data.prixConvenu <= 500000000 &&
+             data.caution is int &&
+             data.caution >= 0 &&
+             data.caution <= 500000000 &&
+             validString(data.notes, 0, 500) &&
+             data.createdAt is timestamp &&
+             data.updatedAt is timestamp &&
+             data.updatedAt == request.time;
+    }
+
+    function validReservationStatusTransition(prevStatut, nextStatut) {
+      return (prevStatut == 'option' && nextStatut in ['option', 'confirme', 'annulee']) ||
+             (prevStatut == 'confirme' && nextStatut in ['confirme', 'annulee']);
+    }
+
+    function isValidPaiement(data, espaceId) {
+      let allowedFields = [
+        'ownerId', 'espaceId', 'reservationId', 'clientNom', 'clientTelephone',
+        'dateEvenementISO', 'type', 'montant', 'datePaiementISO', 'modePaiement',
+        'reference', 'numeroRecu', 'createdAt'
+      ];
+      return hasOnlyAllowedFields(allowedFields) &&
+             hasRequiredFields(allowedFields) &&
+             data.ownerId is string &&
+             data.ownerId == request.auth.uid &&
+             data.espaceId == espaceId &&
+             validString(data.reservationId, 1, 100) &&
+             validString(data.clientNom, 2, 100) &&
+             validString(data.clientTelephone, 6, 30) &&
+             isValidDateISO(data.dateEvenementISO) &&
+             data.type in ['acompte', 'solde', 'caution_recue', 'caution_remboursee'] &&
+             data.montant is int &&
+             data.montant >= 1 &&
+             data.montant <= 500000000 &&
+             isValidDateISO(data.datePaiementISO) &&
+             data.modePaiement in ['orange_money', 'moov_money', 'especes', 'virement'] &&
+             validString(data.reference, 0, 80) &&
+             validString(data.numeroRecu, 3, 40) &&
+             data.createdAt is timestamp;
+    }
+
+    match /espaces/{espaceId} {
+      allow read: if resource.data.actif == true ||
+                     (isAuthenticated() && resource.data.ownerId == request.auth.uid);
+
+      allow create: if isAuthenticated() &&
+                       isValidEspace(request.resource.data) &&
+                       request.resource.data.createdAt == request.time;
+
+      allow update: if isAuthenticated() &&
+                       resource.data.ownerId == request.auth.uid &&
+                       isValidEspace(request.resource.data) &&
+                       areImmutableFieldsUnchanged(['ownerId', 'createdAt']);
+
+      allow delete: if false;
+
+      match /creneaux/{slotKey} {
+        allow read: if true;
+        allow create: if isEspaceOwner(espaceId) &&
+                         isValidCreneau(request.resource.data, espaceId, slotKey) &&
+                         request.resource.data.createdAt == request.time &&
+                         isSlotFreeAfterWrite(espaceId, request.resource.data);
+        allow update: if false;
+        allow delete: if isEspaceOwner(espaceId);
+      }
+
+      match /demandes/{demandeId} {
+        allow create: if get(/databases/$(database)/documents/espaces/$(espaceId)).data.actif == true &&
+                         isValidDemande(request.resource.data, espaceId) &&
+                         request.resource.data.statut == 'en_attente' &&
+                         request.resource.data.createdAt == request.time;
+
+        allow read: if isEspaceOwner(espaceId);
+
+        allow update: if isEspaceOwner(espaceId) &&
+                         isValidDemande(request.resource.data, espaceId) &&
+                         areImmutableFieldsUnchanged(['ownerId', 'espaceId', 'createdAt']) &&
+                         resource.data.statut == 'en_attente' &&
+                         request.resource.data.statut in ['acceptee', 'refusee'];
+
+        allow delete: if false;
+      }
+
+      match /clients/{clientId} {
+        allow read: if isEspaceOwner(espaceId);
+        allow create: if isEspaceOwner(espaceId) &&
+                         isValidClient(request.resource.data) &&
+                         request.resource.data.createdAt == request.time;
+        allow update: if isEspaceOwner(espaceId) &&
+                         isValidClient(request.resource.data) &&
+                         areImmutableFieldsUnchanged(['ownerId', 'createdAt']);
+        allow delete: if false;
+      }
+
+      match /reservations/{reservationId} {
+        allow read: if isEspaceOwner(espaceId);
+        allow create: if isEspaceOwner(espaceId) &&
+                         isValidReservation(request.resource.data, espaceId) &&
+                         request.resource.data.statut in ['option', 'confirme'] &&
+                         request.resource.data.createdAt == request.time;
+        allow update: if isEspaceOwner(espaceId) &&
+                         isValidReservation(request.resource.data, espaceId) &&
+                         areImmutableFieldsUnchanged(['ownerId', 'espaceId', 'createdAt']) &&
+                         validReservationStatusTransition(resource.data.statut, request.resource.data.statut);
+        allow delete: if false;
+      }
+
+      match /paiements/{paiementId} {
+        allow read: if isEspaceOwner(espaceId);
+        allow create: if isEspaceOwner(espaceId) &&
+                         isValidPaiement(request.resource.data, espaceId) &&
+                         request.resource.data.createdAt == request.time;
+        allow update: if false;
+        allow delete: if isEspaceOwner(espaceId);
+      }
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
